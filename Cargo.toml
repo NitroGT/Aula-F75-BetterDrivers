@@ -1,12 +1,13 @@
 [package]
 name = "aula-f75-betterdrivers"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 
 [dependencies]
 eframe = "0.29"
 hidapi = "2"
+cpal = "0.15"
 
 [profile.release]
 lto = true

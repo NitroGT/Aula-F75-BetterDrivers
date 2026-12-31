@@ -1,11 +1,12 @@
-//! my app for the Aula F75 keyboard (only works with the usb cable for now)
-// stops the black console window from opening behind the app
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! my app for the Aula F75 keyboard (usb cable or 2.4G dongle)
 use eframe::egui::{self, vec2, Align2, Button, Color32, FontId, Rect, Sense, Slider, Stroke, Ui};
 use hidapi::{HidApi, HidDevice};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::{thread, time::Duration};
 
+mod extras;
+struct Kb { dev: HidDevice, dongle: bool }
+const PAL: Block = (0x09, 490, "backup-pal.bin");
 type Block = (u8, usize, &'static str);
 const LED: Block = (0x04, 128, "backup-led.bin");
 const KEYS: Block = (0x03, 512, "backup-keys.bin");
@@ -13,7 +14,7 @@ const RGB: Block = (0x06, 384, "backup-rgb.bin");
 type Res<T> = Result<T, String>;
 type Job = (Block, Vec<u8>);
 
-struct Board { led: Vec<u8>, keys: Vec<u8>, rgb: Vec<u8>, factory: Vec<u8> }
+struct Board { led: Vec<u8>, keys: Vec<u8>, rgb: Vec<u8>, factory: Vec<u8>, pal: Vec<u8>, dongle: bool }
 enum Event { Online(Board), Offline(String), Saved }
 
 fn text<E: ToString>(e: E) -> String { e.to_string() }
@@ -24,7 +25,9 @@ fn packet(cmd: u8, len: usize) -> [u8; 520] {
     p[..8].copy_from_slice(&[6, cmd, 0, 0, 1, 0, len as u8, (len >> 8) as u8]);
     p
 }
-fn read(d: &HidDevice, b: Block) -> Res<Vec<u8>> {
+fn read(k: &Kb, b: Block) -> Res<Vec<u8>> {
+    if k.dongle { return extras::dread(&k.dev, b); }
+    let d = &k.dev;
     d.send_feature_report(&packet(b.0 | 0x80, b.1)).map_err(text)?;
     pause();
     let mut r = [0; 520];
@@ -32,19 +35,23 @@ fn read(d: &HidDevice, b: Block) -> Res<Vec<u8>> {
     if d.get_feature_report(&mut r).map_err(text)? < 8 + b.1 { return Err("Short reply from keyboard".into()); }
     Ok(r[8..8 + b.1].to_vec())
 }
-fn write(d: &HidDevice, b: Block, data: &[u8]) -> Res<()> {
+fn write(k: &Kb, b: Block, data: &[u8]) -> Res<()> {
+    if k.dongle { return extras::dwrite(&k.dev, b, data); }
+    if b.0 == 0x88 || b.0 == PAL.0 { return Ok(()); }
+    let d = &k.dev;
     let mut p = packet(b.0, b.1);
     p[8..8 + b.1].copy_from_slice(data);
     pause();
     d.send_feature_report(&p).map_err(text)
 }
 
-fn connect() -> Res<(HidDevice, Board)> {
+fn connect() -> Res<(Kb, Board)> {
     let api = HidApi::new().map_err(text)?;
     // the keyboard shows up as a bunch of hid things so i just try reading from each one until one works
     let (mut found, mut tried) = (None, Vec::new());
-    for i in api.device_list().filter(|i| i.vendor_id() == 0x258a && i.product_id() == 0x010c) {
-        let attempt = i.open_device(&api).map_err(text).and_then(|d| {
+    for i in api.device_list().filter(|i| (i.vendor_id(), i.product_id()) == (0x258a, 0x010c) || ((i.vendor_id(), i.product_id()) == (0x3554, 0xfa09) && i.usage_page() == 0xff02)) {
+        let attempt = i.open_device(&api).map_err(text).and_then(|dev| {
+            let d = Kb { dev, dongle: i.vendor_id() == 0x3554 };
             let led = read(&d, LED)?;
             if led[126..] == [0x5a, 0xa5] { Ok((d, led)) } else { Err("unexpected reply".into()) }
         });
@@ -53,7 +60,7 @@ fn connect() -> Res<(HidDevice, Board)> {
             Err(e) => tried.push(format!("interface {} page {:04x} usage {:x}: {e}", i.interface_number(), i.usage_page(), i.usage())),
         }
     }
-    let (d, led) = found.ok_or_else(|| if tried.is_empty() { "Plug in the cable and set the back switch to wired".to_string() } else { tried.join("\n") })?;
+    let (d, led) = found.ok_or_else(|| if tried.is_empty() { "Plug in the cable or 2.4G dongle and set the back switch to match".to_string() } else { tried.join("\n") })?;
     let (keys, rgb) = (read(&d, KEYS)?, read(&d, RGB)?);
     // check the ORIGINAL keys here, otherwise if you remap Esc the app wont connect anymore
     let factory = std::fs::read(KEYS.2).unwrap_or_else(|_| keys.clone());
@@ -63,7 +70,10 @@ fn connect() -> Res<(HidDevice, Board)> {
     for (b, data) in [(LED, &led), (KEYS, &keys), (RGB, &rgb)] {
         if !std::path::Path::new(b.2).exists() { std::fs::write(b.2, data).map_err(text)?; }
     }
-    Ok((d, Board { led, keys, rgb, factory }))
+    let pal = if d.dongle { read(&d, PAL)? } else { Vec::new() };
+    if d.dongle && !std::path::Path::new(PAL.2).exists() { std::fs::write(PAL.2, &pal).map_err(text)?; }
+    let dongle = d.dongle;
+    Ok((d, Board { led, keys, rgb, factory, pal, dongle }))
 }
 
 /// all the usb stuff is on its own thread so the window doesnt freeze
@@ -136,13 +146,13 @@ fn swatch(ui: &mut Ui, c: Color32, on: bool) -> bool {
 
 struct App {
     jobs: Sender<Job>, events: Receiver<Event>, board: Option<Board>, status: String,
-    tab: usize, brush: Color32, sel: Option<usize>, dirty: bool, confirm: bool,
+    tab: usize, brush: Color32, sel: Option<usize>, dirty: bool, confirm: bool, fx: extras::Fx,
 }
 
 impl App {
     fn push(&mut self, blocks: &[Block], b: &Board) {
         for &k in blocks {
-            let data = match k.0 { 0x04 => &b.led, 0x03 => &b.keys, _ => &b.rgb };
+            let data = match k.0 { 0x04 => &b.led, 0x03 => &b.keys, 0x09 => &b.pal, _ => &b.rgb };
             let _ = self.jobs.send((k, data.clone()));
         }
         self.status = "Saving…".into();
@@ -169,8 +179,8 @@ impl App {
                 if self.tab == 1 && ui.input(|s| s.pointer.primary_down()) && ui.rect_contains_pointer(rect) { self.paint(b, i); }
                 if r.clicked() { self.sel = Some(i); }
                 let (red, green, blue) = (b.rgb[i], b.rgb[126 + i], b.rgb[252 + i]);
-                let fill = if self.tab == 1 { Color32::from_rgb(red, green, blue) } else { Color32::from_gray(50) };
-                let dark = self.tab == 1 && (red as u32 * 3 + green as u32 * 6 + blue as u32) > 1280;
+                let fill = if self.tab == 1 { Color32::from_rgb(red, green, blue) } else { extras::preview(b, &self.fx, i, x - w / 2.0, row as f32, ui.input(|s| s.time) as f32) };
+                let dark = (fill.r() as u32 * 3 + fill.g() as u32 * 6 + fill.b() as u32) > 1280;
                 let edge = if self.tab == 2 && self.sel == Some(i) { 2.5_f32 } else if r.hovered() { 1.0 } else { 0.0 };
                 ui.painter().rect(rect, 6.0, fill, Stroke::new(edge, Color32::LIGHT_BLUE));
                 ui.painter().text(rect.center(), Align2::CENTER_CENTER, name(code(&b.keys[i * 4..i * 4 + 4])), FontId::proportional(11.0), if dark { Color32::BLACK } else { Color32::WHITE });
@@ -201,12 +211,22 @@ impl App {
         });
         (b.led[at], b.led[at + 1]) = (bright, speed << 4 | color);
         // only save after you let go of the slider so it doesnt write to the keyboard memory a million times
+        if b.dongle {
+            let at_pal = 21 * effect + 3 * (color.min(6) as usize);
+            let mut c = Color32::from_rgb(b.pal[at_pal], b.pal[at_pal + 1], b.pal[at_pal + 2]);
+            let w = extras::wheel(ui, &mut c);
+            if w.changed() {
+                b.pal[at_pal..at_pal + 3].copy_from_slice(&[c.r(), c.g(), c.b()]);
+                b.led[at + 1] = speed << 4 | color.min(6);
+            }
+            if w.drag_stopped() || w.clicked() { self.push(&[PAL, LED], b); }
+        } else { ui.label("Custom effect colors (color wheel) need the 2.4G dongle."); }
         if picked || [s1, s2].iter().any(|r| r.drag_stopped() || (r.changed() && !r.dragged())) { self.push(&[LED], b); }
     }
 
     fn painting(&mut self, ui: &mut Ui, b: &mut Board) {
         ui.horizontal(|ui| {
-            ui.color_edit_button_srgba(&mut self.brush);
+            extras::wheel(ui, &mut self.brush);
             for c in SWATCHES { if swatch(ui, c, self.brush == c) { self.brush = c; } }
             if swatch(ui, Color32::BLACK, self.brush == Color32::BLACK) { self.brush = Color32::BLACK; }
             if ui.button("Fill all").clicked() { for i in 0..126 { self.paint(b, i); } }
@@ -214,9 +234,10 @@ impl App {
         ui.label("Click or drag across keys. Black turns a key off.");
         if self.dirty && !ui.input(|s| s.pointer.primary_down()) {
             self.dirty = false;
-            (b.led[9], b.led[10], b.led[11]) = (1, 21, 0);
+            (b.led[9], b.led[10], b.led[11]) = (1, 32, 0);
             self.push(&[LED, RGB], b);
         }
+        self.my_lights(ui, b);
     }
 
     fn remap(&mut self, ui: &mut Ui, b: &mut Board) {
@@ -245,10 +266,11 @@ impl App {
         ui.add_space(20.0);
         if ui.button(if self.confirm { "Click again to restore" } else { "Restore original settings" }).clicked() {
             if self.confirm {
-                for k in [KEYS, LED, RGB] {
+                for k in [KEYS, LED, RGB, PAL] {
+                    if k.0 == PAL.0 && !b.dongle { continue; }
                     if let Ok(data) = std::fs::read(k.2) {
                         if data.len() != k.1 { continue; }
-                        match k.0 { 0x03 => b.keys = data, 0x04 => b.led = data, _ => b.rgb = data }
+                        match k.0 { 0x03 => b.keys = data, 0x04 => b.led = data, 0x09 => b.pal = data, _ => b.rgb = data }
                         self.push(&[k], b);
                     }
                 }
@@ -274,17 +296,21 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("Aula F75 BetterDrivers");
             let Some(mut b) = self.board.take() else { ui.spinner(); ui.label("Waiting for your keyboard…"); return; };
-            ui.horizontal(|ui| for (i, label) in ["Lighting", "Paint", "Remap", "Settings"].into_iter().enumerate() {
+            ui.horizontal(|ui| for (i, label) in ["Lighting", "Paint", "Remap", "Settings", "Music"].into_iter().enumerate() {
                 ui.selectable_value(&mut self.tab, i, label);
             });
             ui.separator();
-            if self.tab == 1 || self.tab == 2 { self.keyboard(ui, &mut b); ui.add_space(12.0); }
-            match self.tab {
+            self.tick(&b);
+            self.keyboard(ui, &mut b);
+            ui.add_space(12.0);
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
+            egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
                 0 => self.lighting(ui, &mut b),
                 1 => self.painting(ui, &mut b),
                 2 => self.remap(ui, &mut b),
-                _ => self.settings(ui, &mut b),
-            }
+                3 => self.settings(ui, &mut b),
+                _ => self.music(ui, &mut b),
+            });
             self.board = Some(b);
         });
     }
@@ -293,10 +319,10 @@ impl eframe::App for App {
 fn main() -> eframe::Result {
     let (jobs, job_rx) = channel();
     let (event_tx, events) = channel();
-    let app = App { jobs, events, board: None, status: "Searching…".into(), tab: 0, brush: Color32::from_rgb(255, 0, 80), sel: None, dirty: false, confirm: false };
-    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([900.0, 620.0]), ..Default::default() };
+    let app = App { jobs, events, board: None, status: "Searching…".into(), tab: 0, brush: Color32::from_rgb(255, 0, 80), sel: None, dirty: false, confirm: false, fx: Default::default() };
+    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([960.0, 780.0]), ..Default::default() };
     eframe::run_native("Aula F75 BetterDrivers", options, Box::new(move |cc| {
-        cc.egui_ctx.set_zoom_factor(1.1);
+        extras::theme(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
         thread::spawn(move || worker(job_rx, event_tx, ctx));
         Ok(Box::new(app))
