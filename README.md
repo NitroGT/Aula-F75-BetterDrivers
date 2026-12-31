@@ -13,6 +13,7 @@ An unofficial, lightweight configurator for the AULA F75 (USB cable or 2.4G dong
 - Drag to paint keys, click to remap
 - Color wheel, live keyboard preview, saved designs
 - Music sync and custom effect colors (dongle only)
+- AI Studio: describe a design in chat (needs your own API key)
 - Sleep timer and one-step restore
 
     cargo run --release

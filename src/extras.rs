@@ -53,7 +53,7 @@ pub fn dwrite(d: &HidDevice, b: Block, data: &[u8]) -> Res<()> {
     Ok(())
 }
 
-fn hsv(h: f32, s: f32, v: f32) -> Color32 {
+pub fn hsv(h: f32, s: f32, v: f32) -> Color32 {
     let [r, g, b] = rgb_from_hsv((h.rem_euclid(1.0), s, v));
     Color32::from_rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
 }
@@ -182,15 +182,3 @@ impl App {
     }
 }
 
-pub fn theme(ctx: &egui::Context) {
-    let mut s = (*ctx.style()).clone();
-    s.visuals = egui::Visuals::dark();
-    s.visuals.panel_fill = Color32::from_rgb(14, 15, 22);
-    s.visuals.selection.bg_fill = Color32::from_rgb(110, 70, 230);
-    s.visuals.selection.stroke.color = Color32::WHITE;
-    let w = &mut s.visuals.widgets;
-    for v in [&mut w.inactive, &mut w.hovered, &mut w.active] { v.rounding = 8.0.into(); }
-    s.spacing.item_spacing = vec2(10.0, 10.0);
-    s.spacing.button_padding = vec2(14.0, 8.0);
-    ctx.set_style(s);
-}

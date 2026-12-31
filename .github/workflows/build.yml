@@ -12,6 +12,6 @@ jobs:
       - run: cargo build --release
       - run: choco install innosetup --version=6.3.3 --allow-downgrade -y
       - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer.iss'
-      - run: gh release create "v0.3.${{ github.run_number }}" Output/Aula-F75-BetterDrivers-Setup.exe --title "v0.3.${{ github.run_number }}" --notes "Windows installer" --latest
+      - run: gh release create "v0.4.${{ github.run_number }}" Output/Aula-F75-BetterDrivers-Setup.exe --title "v0.4.${{ github.run_number }}" --notes "Windows installer" --latest
         env:
           GH_TOKEN: ${{ github.token }}

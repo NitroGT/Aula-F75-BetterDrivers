@@ -1,6 +1,6 @@
 [Setup]
 AppName=Aula F75 BetterDrivers
-AppVersion=0.3.0
+AppVersion=0.4.0
 ; per-user install, so the app can write its backups next to itself
 PrivilegesRequired=lowest
 DefaultDirName={autopf}\Aula F75 BetterDrivers

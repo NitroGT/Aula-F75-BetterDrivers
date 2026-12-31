@@ -1,3 +1,4 @@
+#![windows_subsystem = "windows"]
 //! my app for the Aula F75 keyboard (usb cable or 2.4G dongle)
 use eframe::egui::{self, vec2, Align2, Button, Color32, FontId, Rect, Sense, Slider, Stroke, Ui};
 use hidapi::{HidApi, HidDevice};
@@ -5,6 +6,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::{thread, time::Duration};
 
 mod extras;
+mod gamer;
 struct Kb { dev: HidDevice, dongle: bool }
 const PAL: Block = (0x09, 490, "backup-pal.bin");
 type Block = (u8, usize, &'static str);
@@ -146,7 +148,7 @@ fn swatch(ui: &mut Ui, c: Color32, on: bool) -> bool {
 
 struct App {
     jobs: Sender<Job>, events: Receiver<Event>, board: Option<Board>, status: String,
-    tab: usize, brush: Color32, sel: Option<usize>, dirty: bool, confirm: bool, fx: extras::Fx,
+    tab: usize, brush: Color32, sel: Option<usize>, dirty: bool, confirm: bool, fx: extras::Fx, ai: gamer::Ai,
 }
 
 impl App {
@@ -164,30 +166,6 @@ impl App {
         }
     }
 
-    fn keyboard(&mut self, ui: &mut Ui, b: &mut Board) {
-        let unit = (ui.available_width() / 16.0).min(48.0);
-        let (area, _) = ui.allocate_exact_size(vec2(16.0 * unit, 6.0 * unit), Sense::hover());
-        for (row, keys) in ROWS.iter().enumerate() {
-            let mut x = 0.0;
-            for &(want, w) in keys.iter() {
-                let rect = Rect::from_min_size(area.min + vec2(x * unit, row as f32 * unit), vec2(w * unit, unit)).shrink(2.0);
-                x += w;
-                if want == 0 { continue; }
-                // find where this key is by looking in the original keymap (instead of guessing)
-                let Some(i) = (0..126).find(|&i| code(&b.factory[i * 4..i * 4 + 4]) == want) else { continue };
-                let r = ui.interact(rect, ui.id().with(i), Sense::click());
-                if self.tab == 1 && ui.input(|s| s.pointer.primary_down()) && ui.rect_contains_pointer(rect) { self.paint(b, i); }
-                if r.clicked() { self.sel = Some(i); }
-                let (red, green, blue) = (b.rgb[i], b.rgb[126 + i], b.rgb[252 + i]);
-                let fill = if self.tab == 1 { Color32::from_rgb(red, green, blue) } else { extras::preview(b, &self.fx, i, x - w / 2.0, row as f32, ui.input(|s| s.time) as f32) };
-                let dark = (fill.r() as u32 * 3 + fill.g() as u32 * 6 + fill.b() as u32) > 1280;
-                let edge = if self.tab == 2 && self.sel == Some(i) { 2.5_f32 } else if r.hovered() { 1.0 } else { 0.0 };
-                ui.painter().rect(rect, 6.0, fill, Stroke::new(edge, Color32::LIGHT_BLUE));
-                ui.painter().text(rect.center(), Align2::CENTER_CENTER, name(code(&b.keys[i * 4..i * 4 + 4])), FontId::proportional(11.0), if dark { Color32::BLACK } else { Color32::WHITE });
-            }
-        }
-    }
-
     fn lighting(&mut self, ui: &mut Ui, b: &mut Board) {
         ui.horizontal_wrapped(|ui| for (id, label) in EFFECTS {
             if ui.selectable_label(b.led[10] == id, label).clicked() {
@@ -201,17 +179,18 @@ impl App {
         let (mut bright, mut speed, mut color) = (b.led[at], b.led[at + 1] >> 4, b.led[at + 1] & 15);
         ui.add_space(8.0);
         let s1 = ui.add(Slider::new(&mut bright, 0..=9).text("Brightness"));
-        let s2 = ui.add(Slider::new(&mut speed, 0..=4).text("Speed"));
+        let s2 = ui.add_enabled(effect != 1, Slider::new(&mut speed, 0..=4).text("Speed"));
         let mut picked = false;
-        ui.horizontal(|ui| {
+        let own = matches!(effect, 3 | 15 | 16);
+        if own { ui.label("This effect picks its own colors."); } else { ui.horizontal(|ui| {
             for (i, c) in SWATCHES.iter().enumerate() {
                 if swatch(ui, *c, color == i as u8) { color = i as u8; picked = true; }
             }
             if ui.selectable_label(color == 7, "Rainbow").clicked() { color = 7; picked = true; }
-        });
+        }); }
         (b.led[at], b.led[at + 1]) = (bright, speed << 4 | color);
         // only save after you let go of the slider so it doesnt write to the keyboard memory a million times
-        if b.dongle {
+        if b.dongle && !own && color < 7 {
             let at_pal = 21 * effect + 3 * (color.min(6) as usize);
             let mut c = Color32::from_rgb(b.pal[at_pal], b.pal[at_pal + 1], b.pal[at_pal + 2]);
             let w = extras::wheel(ui, &mut c);
@@ -220,7 +199,7 @@ impl App {
                 b.led[at + 1] = speed << 4 | color.min(6);
             }
             if w.drag_stopped() || w.clicked() { self.push(&[PAL, LED], b); }
-        } else { ui.label("Custom effect colors (color wheel) need the 2.4G dongle."); }
+        } else if !b.dongle && !own { ui.label("Custom effect colors (color wheel) need the 2.4G dongle."); }
         if picked || [s1, s2].iter().any(|r| r.drag_stopped() || (r.changed() && !r.dragged())) { self.push(&[LED], b); }
     }
 
@@ -263,6 +242,12 @@ impl App {
         ui.horizontal(|ui| for (v, label) in [(0, "Never"), (2, "1 min"), (6, "3 min"), (10, "5 min"), (20, "10 min"), (40, "20 min")] {
             if ui.selectable_label(b.led[24] == v, label).clicked() { b.led[24] = v; self.push(&[LED], b); }
         });
+        for (at, title, options) in [(18usize, "Side light", &["Off", "Fill", "Breathing", "Static"][..]), (26, "Knob", &["Volume", "Lighting"][..]), (27, "OS mode", &["Windows", "Android", "Mac"][..]), (15, "Windows key", &["Enabled", "Locked"][..])] {
+            ui.label(title);
+            ui.horizontal(|ui| for (v, label) in options.iter().enumerate() {
+                if ui.selectable_label(b.led[at] == v as u8, *label).clicked() { b.led[at] = v as u8; self.push(&[LED], b); }
+            });
+        }
         ui.add_space(20.0);
         if ui.button(if self.confirm { "Click again to restore" } else { "Restore original settings" }).clicked() {
             if self.confirm {
@@ -294,23 +279,20 @@ impl eframe::App for App {
             ui.label(&self.status);
         }));
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("Aula F75 BetterDrivers");
+            self.header(ui);
             let Some(mut b) = self.board.take() else { ui.spinner(); ui.label("Waiting for your keyboard…"); return; };
-            ui.horizontal(|ui| for (i, label) in ["Lighting", "Paint", "Remap", "Settings", "Music"].into_iter().enumerate() {
-                ui.selectable_value(&mut self.tab, i, label);
-            });
-            ui.separator();
             self.tick(&b);
             self.keyboard(ui, &mut b);
             ui.add_space(12.0);
             ui.ctx().request_repaint_after(Duration::from_millis(33));
-            egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
+            egui::ScrollArea::vertical().show(ui, |ui| gamer::card().show(ui, |ui| { ui.set_width(ui.available_width()); match self.tab {
                 0 => self.lighting(ui, &mut b),
                 1 => self.painting(ui, &mut b),
                 2 => self.remap(ui, &mut b),
                 3 => self.settings(ui, &mut b),
-                _ => self.music(ui, &mut b),
-            });
+                4 => self.music(ui, &mut b),
+                _ => self.assistant(ui, &mut b),
+            }}));
             self.board = Some(b);
         });
     }
@@ -319,10 +301,10 @@ impl eframe::App for App {
 fn main() -> eframe::Result {
     let (jobs, job_rx) = channel();
     let (event_tx, events) = channel();
-    let app = App { jobs, events, board: None, status: "Searching…".into(), tab: 0, brush: Color32::from_rgb(255, 0, 80), sel: None, dirty: false, confirm: false, fx: Default::default() };
-    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([960.0, 780.0]), ..Default::default() };
+    let app = App { jobs, events, board: None, status: "Searching…".into(), tab: 0, brush: Color32::from_rgb(255, 0, 80), sel: None, dirty: false, confirm: false, fx: Default::default(), ai: Default::default() };
+    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1040.0, 880.0]), ..Default::default() };
     eframe::run_native("Aula F75 BetterDrivers", options, Box::new(move |cc| {
-        extras::theme(&cc.egui_ctx);
+        gamer::theme(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
         thread::spawn(move || worker(job_rx, event_tx, ctx));
         Ok(Box::new(app))
