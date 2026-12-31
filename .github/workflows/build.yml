@@ -1,12 +1,17 @@
 name: build
-on: [push]
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
 jobs:
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - run: cargo build --release
-      - uses: actions/upload-artifact@v4
-        with:
-          name: aula-f75-betterdrivers
-          path: target/release/aula-f75-betterdrivers.exe
+      - run: choco install innosetup --version=6.3.3 --allow-downgrade -y
+      - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer.iss'
+      - run: gh release create "v0.3.${{ github.run_number }}" Output/Aula-F75-BetterDrivers-Setup.exe --title "v0.3.${{ github.run_number }}" --notes "Windows installer" --latest
+        env:
+          GH_TOKEN: ${{ github.token }}
