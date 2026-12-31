@@ -1,6 +1,8 @@
 # Aula F75 BetterDrivers
 
-An unofficial, lightweight configurator for the AULA F75 (USB cable). Tested and functioning
+An unofficial, lightweight configurator for the AULA F75 (USB cable). Tested and functioning.
+
+**[Download the installer for Windows](https://github.com/NitroGT/Aula-F75-BetterDrivers/releases/download/v0.2.0/Aula-F75-BetterDrivers-Setup-0.2.0.exe)**
 
 - Connects by itself and saves as you make changes
 - Named effects and color swatches
