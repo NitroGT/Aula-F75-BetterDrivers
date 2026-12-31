@@ -1,4 +1,6 @@
 //! my app for the Aula F75 keyboard (only works with the usb cable for now)
+// stops the black console window from opening behind the app
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use eframe::egui::{self, vec2, Align2, Button, Color32, FontId, Rect, Sense, Slider, Stroke, Ui};
 use hidapi::{HidApi, HidDevice};
 use std::sync::mpsc::{channel, Receiver, Sender};

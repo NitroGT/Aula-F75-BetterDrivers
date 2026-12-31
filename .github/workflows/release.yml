@@ -1,0 +1,36 @@
+name: release
+
+# runs when you push a tag like v0.2.0
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: build the app
+        run: cargo build --release --locked
+        env:
+          # so people dont need the visual c++ runtime installed
+          RUSTFLAGS: -C target-feature=+crt-static
+
+      - name: make the installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $version = $env:GITHUB_REF_NAME.TrimStart("v")
+          & $iscc "/DAppVersion=$version" installer.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: publish the release
+        shell: pwsh
+        run: gh release create $env:GITHUB_REF_NAME (Get-Item dist\*.exe).FullName --title $env:GITHUB_REF_NAME --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
