@@ -1,6 +1,6 @@
 # Aula F75 BetterDrivers
 
-An unofficial, lightweight configurator for the AULA F75 (USB cable). Untested on hardware.
+An unofficial, lightweight configurator for the AULA F75 (USB cable). Tested and functioning
 
 - Connects by itself and saves as you make changes
 - Named effects and color swatches
